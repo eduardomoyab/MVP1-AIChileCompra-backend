@@ -67,6 +67,7 @@ from services import category_session_service
 from services.medicamento_service import MedicamentoService
 from services import category_service
 from services import pdf_service
+from services import docx_service
 from services import market_service
 import categories.schema as categories_schema
 from categories import computadores_schema  # noqa: F401 -- side-effect: registra el esquema de Computadores
@@ -1133,6 +1134,31 @@ async def medicamentos_pdf_endpoint(
     )
 
 
+DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+@app.post("/api/medicamentos/docx")
+async def medicamentos_docx_endpoint(
+    body: CategoryPdfRequest,
+    user_email: str = Depends(get_user_email),
+    _: str = Depends(require_api_key),
+):
+    """Mismo informe técnico que /api/medicamentos/pdf, en Word (.docx)
+    editable. Mismas validaciones y mismo contenido (ver docx_service)."""
+    schema = pdf_service.MEDICAMENTOS_SCHEMA
+    items = [item.dict() for item in body.items]
+    if not items:
+        raise HTTPException(status_code=400, detail="El requerimiento no tiene compras")
+    for it in items:
+        it["atributos"] = market_service.sanitize_ficha(schema, it["atributos"])
+    docx_bytes = await asyncio.to_thread(docx_service.build_requirements_docx, schema, items, body.session_id)
+    return Response(
+        content=docx_bytes,
+        media_type=DOCX_MEDIA_TYPE,
+        headers={"Content-Disposition": 'attachment; filename="especificaciones-tecnicas-medicamentos.docx"'},
+    )
+
+
 @app.post("/api/medicamentos/market")
 async def medicamentos_market_endpoint(
     body: CategoryMarketRequest,
@@ -1542,6 +1568,29 @@ async def category_pdf_endpoint(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="especificaciones-tecnicas-{slug}.pdf"'},
+    )
+
+
+@app.post("/api/categories/{slug}/docx")
+async def category_docx_endpoint(
+    slug: str,
+    body: CategoryPdfRequest,
+    user_email: str = Depends(get_user_email),
+    _: str = Depends(require_api_key),
+):
+    """Mismo informe técnico que /api/categories/{slug}/pdf, en Word (.docx)
+    editable: mismo contenido, mismas validaciones (ver docx_service)."""
+    schema = _get_category_schema_or_404(slug)
+    items = [item.dict() for item in body.items]
+    if not items:
+        raise HTTPException(status_code=400, detail="El requerimiento no tiene compras")
+    for it in items:
+        it["atributos"] = market_service.sanitize_ficha(schema, it["atributos"])
+    docx_bytes = await asyncio.to_thread(docx_service.build_requirements_docx, schema, items, body.session_id)
+    return Response(
+        content=docx_bytes,
+        media_type=DOCX_MEDIA_TYPE,
+        headers={"Content-Disposition": f'attachment; filename="especificaciones-tecnicas-{slug}.docx"'},
     )
 
 
