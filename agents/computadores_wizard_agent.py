@@ -84,9 +84,62 @@ GAMA_BAJA_RULE_TEXT = """## GAMA BAJA / BÁSICA / ENTRADA (no es una gama oficia
 
 El Convenio Marco no define una Gama 1 -- la gama más baja que fija el Anexo A es la Gama 2. Si el usuario pide "gama baja", "básica" o "de entrada", NO dejes la ficha vacía: llénala con este piso estimado -- `linea_procesador`: ["Intel Core i3", "AMD Ryzen 3"], `total_ram_gb`: 8, `total_almacenamiento_gb`: 256. En el mensaje di, en no más de dos oraciones, que es una estimación para uso básico, por debajo de la Gama 2 del Convenio Marco (no una gama oficial), y que por eso puede haber pocas opciones en ese catálogo. NO afirmes que no hay ninguna ni que solo habrá opciones por Compra Ágil -- eso lo decide la búsqueda real. Igual que con cualquier gama, un valor explícito del usuario (ej. "gama baja con 16 GB") le gana a este piso para ese atributo."""
 
-USE_SUGGESTION_RULE_TEXT = """## PROPÓSITO DE USO MENCIONADO -- SOLO SUGERENCIA, NUNCA AUTOCOMPLETAR
+USE_SUGGESTION_RULE_TEXT = """## PROPÓSITO DE USO MENCIONADO -- NUNCA AUTOCOMPLETAR
 
-Si el usuario menciona un PROPÓSITO DE USO (ej. "para oficina", "para diseño gráfico", "para programar") SIN mencionar una gama del Convenio Marco, NO llenes el resto de los atributos a partir de eso -- esto no es una ficha de piso mínimo por uso, es una extracción literal de lo que el usuario escribió. Puedes mencionarlo como una sugerencia breve en el campo `message` (ej. "para oficina suele bastar con 8 GB de RAM y 256 GB de disco; puedes ajustarlo en los pasos siguientes"), pero esos valores NO van en `ficha_updates` salvo que el usuario además haya dado un número o especificación concreta, o haya mencionado una gama (ver RECONOCIMIENTO DE GAMA más abajo, que si se autocompleta)."""
+Un PROPÓSITO DE USO es para qué se usará el equipo (ej. "para oficina", "word y excel", "uso básico", "para diseño gráfico", "edición de video", "para programar"). Con solo un uso NO llenes procesador, RAM, almacenamiento ni ningún otro atributo técnico, ni sugieras valores o modelos concretos -- tampoco si el usuario dice que no sabe qué pedir. "Uso básico" u "oficina básico" es un USO, no la "gama baja": la regla de GAMA BAJA solo aplica si el usuario pide un equipo de "gama baja", "gama básica" o "de entrada". En `message` di brevemente que con el uso no se completan especificaciones y que puede describir datos técnicos (procesador, memoria, almacenamiento) o indicar una gama (baja, media o alta). Los datos que el usuario sí haya dado explícitamente (o una gama, ver RECONOCIMIENTO DE GAMA) se llenan igual. Esta regla prevalece sobre cualquier ejemplo anterior.
+
+## TIPO DE EQUIPO "Otro"
+
+"Otro" es SOLO para productos que no son un computador (impresora, monitor, etc.). Si piden un "computador", "equipo" o "PC" sin decir si es notebook, de escritorio o todo en uno, OMITE `tipo_equipo` -- nunca pongas "Otro"."""
+
+
+# Ejemplo del texto compartido con el chat legacy que autocompleta a partir de
+# un uso -- contradice la regla del wizard, así que se quita solo acá.
+_BRAND_USE_EXAMPLE = '- "solo Office, nada exigente" (uso definido, sin marca) → `{"linea_procesador": ["Intel Core i3", "AMD Ryzen 3"]}`  ✓\n'
+
+# Red de seguridad: reporte real, "computador para edición de video" salía
+# como tipo "Otro" y el wizard no dejaba continuar.
+_GENERIC_COMPUTER_RE = re.compile(r"\b(computador(es|a|as)?|pc|equipos? computacional(es)?)\b", re.IGNORECASE)
+
+
+# Reporte real: con solo un uso ("no sé qué procesador pedir, es para diseño")
+# el modelo a veces igual llena el procesador pese a la regla del prompt. Si el
+# texto no nombra ningún procesador ni una gama, se descarta.
+_PROCESSOR_MENTION_RE = re.compile(
+    r"intel|amd|ryzen|\bcore\b|apple|\bmac|celeron|pentium|snapdragon|qualcomm|xeon|athlon|ultra|\bi[3579]\b|\bi[3579]-|\bm[1-5]\b|\bgama\b|\bpremium\b|workstation|\d{4}",
+    re.IGNORECASE,
+)
+
+
+_GAMA_WORD_RE = re.compile(r"\bgama\b", re.IGNORECASE)
+_GAMA_ATTRS = ("linea_procesador", "total_ram_gb", "total_almacenamiento_gb",
+               "tecnologia_disco_principal", "tiene_gpu_dedicada", "sistema_operativo")
+# Piso estimado de "gama baja" -- mismos valores que GAMA_BAJA_RULE_TEXT.
+_GAMA_BAJA_SPECS = {"linea_procesador": ["Intel Core i3", "AMD Ryzen 3"],
+                    "total_ram_gb": 8, "total_almacenamiento_gb": 256}
+
+
+def _missing_gama_values(texto: str, ficha: Dict[str, Any], presentes: set) -> Dict[str, Any]:
+    """Valores del piso de la gama pedida que el modelo omitió (reporte real:
+    "gama alta con 16 GB" respetaba la RAM pero perdía disco y SO). Nunca pisa
+    lo que ya vino, así un valor explícito del usuario sigue ganando."""
+    if not _GAMA_WORD_RE.search(texto):
+        return {}
+    gama = convenio_marco_gamas.detect_gama(texto)
+    if gama == 1:
+        specs = _GAMA_BAJA_SPECS
+    else:
+        specs = convenio_marco_gamas.get_specs(ficha.get("tipo_equipo"), gama) if gama else None
+    return {a: specs[a] for a in _GAMA_ATTRS if specs and a in specs and a not in presentes}
+
+
+# Si el texto no habla de memoria ni disco, lo que el modelo ponga ahí no
+# viene del usuario: sale de un uso ("uso básico") o de otra gama ("gama media
+# con i7" traía los 32 GB de la gama alta).
+_MEMORY_MENTION_RE = re.compile(r"\d\s*(gb|g\b|tb)|giga|tera|\bram\b|memoria|disco|almacenamiento|ssd|hdd", re.IGNORECASE)
+
+
+_OS_MENTION_RE = re.compile(r"windows|\bwin\s?1[01]|linux|mac\s?os|chrome\s?os|free\s?dos|sistema operativo", re.IGNORECASE)
 
 
 def _build_system_prompt() -> str:
@@ -106,7 +159,7 @@ Tu misión es, a partir de la descripción que el usuario escriba, extraer todos
 
 {PROCESADOR_DISTINCTION_TEXT}
 
-{BRAND_NEUTRALITY_TEXT}
+{BRAND_NEUTRALITY_TEXT.replace(_BRAND_USE_EXAMPLE, "")}
 
 {MULTI_VALUE_RULE_TEXT}
 
@@ -273,6 +326,22 @@ class ComputadoresWizardAgent:
             # COMPLEMENT_ONLY_ATTRIBUTES -- mismo criterio acá.
             if value is None or attr in COMPLEMENT_ONLY_ATTRIBUTES:
                 continue
+            # El descarte rápido ya confirmó que es un computador: "Otro" acá
+            # es un error del modelo -- se deja que el usuario elija el tipo.
+            if attr == "tipo_equipo" and value == "Otro" and _GENERIC_COMPUTER_RE.search(texto):
+                continue
+            if (
+                attr in ("linea_procesador", "procesador_principal")
+                and not _PROCESSOR_MENTION_RE.search(texto)
+            ):
+                continue
+            if attr in ("total_ram_gb", "total_almacenamiento_gb") and not _MEMORY_MENTION_RE.search(texto):
+                continue  # con gama, la completa _missing_gama_values
+            if not _GAMA_WORD_RE.search(texto) and (
+                (attr == "sistema_operativo" and not _OS_MENTION_RE.search(texto))
+                or (attr == "tecnologia_disco_principal" and not _MEMORY_MENTION_RE.search(texto))
+            ):
+                continue
             normalized_value, score, _ = self._normalize(attr, value)
             ficha_updates.append({
                 "attribute": attr,
@@ -293,6 +362,18 @@ class ComputadoresWizardAgent:
         # (no delegada al LLM) de que el texto mencionó una gama, para
         # anotar la actualización y que el frontend avise que los
         # procesadores superiores también califican.
+        tipo = session["ficha"].get("tipo_equipo") or infer_tipo_equipo_fallback(texto)
+        for attr, value in _missing_gama_values(
+            texto, {"tipo_equipo": tipo}, {u["attribute"] for u in ficha_updates}
+        ).items():
+            if attr == "linea_procesador" and any(u["attribute"] == "procesador_principal" for u in ficha_updates):
+                continue
+            normalized_value, score, _ = self._normalize(attr, value)
+            ficha_updates.append({"attribute": attr, "value": normalized_value, "source": "ai",
+                                  "normalized": score >= threshold, "score": round(score, 3)})
+            session["ficha"][attr] = normalized_value
+            complement_updates.extend(self._apply_complements(session, attr, normalized_value))
+
         gama_detectada = convenio_marco_gamas.detect_gama(texto)
         if gama_detectada:
             # Gama 1 ("baja"/"básica") no existe en el convenio -- ver
