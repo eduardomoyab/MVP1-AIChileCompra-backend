@@ -516,10 +516,10 @@ class CMService:
 
         # ── Procesador: familia por reglas; sin match se relaja (ver docstring) ──
         ficha_lineas = _as_list(ficha.get("linea_procesador"))
-        if not ficha_lineas and ficha.get("procesador_principal"):
-            derived = extract_linea_procesador(str(ficha["procesador_principal"]))
-            if derived:
-                ficha_lineas = [derived]
+        if not ficha_lineas:
+            # procesador_principal puede ser una lista (varios modelos exactos)
+            derived = [extract_linea_procesador(str(m)) for m in _as_list(ficha.get("procesador_principal"))]
+            ficha_lineas = list(dict.fromkeys(d for d in derived if d))
 
         if ficha_lineas:
             fl_lower = {f.lower() for f in ficha_lineas}
