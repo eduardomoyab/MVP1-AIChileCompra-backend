@@ -12,7 +12,9 @@ import os
 import logging
 from typing import List, Optional
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
+
+from services import db
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -20,14 +22,10 @@ load_dotenv()
 _DB_URL = os.getenv("DATABASE_URL")
 _APPLICATION_SLUG = "mvp1-compra-agil"
 
-_engine = None
-
 
 def _get_engine():
-    global _engine
-    if _engine is None and _DB_URL:
-        _engine = create_engine(_DB_URL, pool_pre_ping=True, connect_args={"connect_timeout": 10})
-    return _engine
+    # Motor único compartido (ver services/db.py).
+    return db.get_engine()
 
 
 def is_email_allowed(email: str) -> bool:

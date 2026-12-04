@@ -19,7 +19,9 @@ import re
 import logging
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
+
+from services import db
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -29,7 +31,6 @@ _APPLICATION_SLUG = "mvp1-compra-agil"
 _SLUG_RE_MSG = "El slug solo puede tener minúsculas, números y guiones."
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
-_engine = None
 _app_id_cache: Optional[int] = None
 
 
@@ -38,10 +39,8 @@ class AdminServiceError(Exception):
 
 
 def _get_engine():
-    global _engine
-    if _engine is None and _DB_URL:
-        _engine = create_engine(_DB_URL, pool_pre_ping=True, connect_args={"connect_timeout": 10})
-    return _engine
+    # Motor único compartido (ver services/db.py).
+    return db.get_engine()
 
 
 def _app_id(conn) -> int:

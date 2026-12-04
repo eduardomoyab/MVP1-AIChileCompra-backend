@@ -15,7 +15,9 @@ from datetime import datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
+
+from services import db
 from dotenv import load_dotenv
 
 from services import access_service
@@ -26,7 +28,6 @@ _DB_URL = os.getenv("DATABASE_URL")
 _TZ = ZoneInfo("America/Santiago")
 DAILY_TOKEN_LIMIT = int(os.getenv("DAILY_TOKEN_LIMIT", "100000"))
 
-_engine = None
 
 # Tope por persona configurado en panel_admin.application_users (ver
 # access_service.get_daily_limit) — se cachea unos minutos para no
@@ -37,10 +38,8 @@ _limit_cache: dict = {}
 
 
 def _get_engine():
-    global _engine
-    if _engine is None and _DB_URL:
-        _engine = create_engine(_DB_URL, pool_pre_ping=True, connect_args={"connect_timeout": 10})
-    return _engine
+    # Motor único compartido (ver services/db.py).
+    return db.get_engine()
 
 
 def ensure_table() -> None:

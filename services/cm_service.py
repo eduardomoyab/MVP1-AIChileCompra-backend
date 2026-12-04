@@ -42,7 +42,9 @@ import statistics
 import threading
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
+
+from services import db
 from sqlalchemy.exc import OperationalError
 from dotenv import load_dotenv
 
@@ -59,7 +61,6 @@ _CACHE_TTL_SECONDS = int(os.getenv("CM_CACHE_TTL_SECONDS", str(30 * 60)))
 _DB_MAX_RETRIES = 3
 _DB_RETRY_DELAY = 2
 
-_engine = None
 _rows_cache: Optional[List[Dict]] = None
 _rows_cache_ts: float = 0.0
 # _fetch_rows() es real y lenta (la vista vigente_diario detrás de PrecioCM
@@ -71,20 +72,12 @@ _rows_lock = threading.Lock()
 
 
 def _get_engine():
-    global _engine
-    if _engine is None and _DB_URL:
-        _engine = create_engine(_DB_URL, pool_pre_ping=True, connect_args={"connect_timeout": 10})
-    return _engine
+    # Motor único compartido (ver services/db.py).
+    return db.get_engine()
 
 
 def _reset_engine():
-    global _engine
-    if _engine:
-        try:
-            _engine.dispose()
-        except Exception:
-            pass
-    _engine = None
+    db.reset_engine()
 
 
 def _parse_ram_gb(raw: Any) -> Optional[float]:

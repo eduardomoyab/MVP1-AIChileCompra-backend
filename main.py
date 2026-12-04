@@ -34,6 +34,7 @@ Endpoints:
 """
 
 import os
+import sys
 import json
 import logging
 import asyncio
@@ -48,6 +49,53 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, field_validator
 from dotenv import load_dotenv
+
+# INFO/DEBUG a stdout y WARNING+ a stderr. Antes todo iba a stderr
+# (default de basicConfig) y Railway marcaba cada línea como "error", lo que
+# hacía imposible filtrar los errores reales en sus logs.
+def _setup_logging() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:  # consola de Windows (cp1252) no puede escribir "→" ni tildes de algunos logs
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except Exception:
+            pass
+    fmt = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
+    out = logging.StreamHandler(sys.stdout)
+    out.setLevel(logging.DEBUG)
+    out.addFilter(lambda r: r.levelno < logging.WARNING)
+    out.setFormatter(fmt)
+    err = logging.StreamHandler(sys.stderr)
+    err.setLevel(logging.WARNING)
+    err.setFormatter(fmt)
+    logging.basicConfig(level=logging.INFO, handlers=[out, err], force=True)
+    # uvicorn configura su propio logger ("Started server...", errores del
+    # servidor) contra stderr antes de importar la app: misma separación.
+    uv = logging.getLogger("uvicorn")
+    uv_fmt = next((h.formatter for h in uv.handlers if h.formatter), fmt)
+    if uv.handlers:
+        uv_out = logging.StreamHandler(sys.stdout)
+        uv_out.addFilter(lambda r: r.levelno < logging.WARNING)
+        uv_out.setFormatter(uv_fmt)
+        uv_err = logging.StreamHandler(sys.stderr)
+        uv_err.setLevel(logging.WARNING)
+        uv_err.setFormatter(uv_fmt)
+        uv.handlers = [uv_out, uv_err]
+
+
+class _QuietAccessLog(logging.Filter):
+    """Oculta del access log de uvicorn las consultas periódicas exitosas
+    (heartbeat de uso y health check) -- eran la mayoría de las líneas."""
+    _PATHS = ('"GET /api/usage ', '"GET /health ')
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return not (any(p in msg for p in self._PATHS) and " 200" in msg)
+
+
+# Antes de importar agents/services: algunos módulos registran mensajes al
+# importarse (y attribute_matcher llama su propio basicConfig).
+_setup_logging()
+logging.getLogger("uvicorn.access").addFilter(_QuietAccessLog())
 
 from agents.attribute_matcher import AttributeMatcher
 from agents.ficha_agent import FichaAgent, FILLABLE_ATTRIBUTES
@@ -69,16 +117,12 @@ from services import category_service
 from services import pdf_service
 from services import docx_service
 from services import market_service
+from services import db
 import categories.schema as categories_schema
 from categories import computadores_schema  # noqa: F401 -- side-effect: registra el esquema de Computadores
 
 load_dotenv()
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s",
-)
 
 matcher = AttributeMatcher()
 price_service = PriceService()
@@ -142,6 +186,7 @@ async def lifespan(app: FastAPI):
     medicamento_agent = MedicamentoAgent(matcher)
     computadores_wizard_agent = ComputadoresWizardAgent(matcher)
     lgbm_service._load()
+    await asyncio.to_thread(db.warm_pool, 3)
     usage_service.ensure_table()
     analytics_service.ensure_table()
     chat_session_service.ensure_table()
@@ -228,8 +273,19 @@ async def health():
 # ─── Acceso (whitelist consultada por el frontend en el login) ────────────────
 
 @app.get("/api/auth/check_access")
-async def check_access_endpoint(email: str, _: str = Depends(require_api_key)):
-    allowed = await asyncio.to_thread(access_service.is_email_allowed, email)
+async def check_access_endpoint(
+    email: Optional[str] = None,
+    header_email: str = Depends(get_user_email),
+    _: str = Depends(require_api_key),
+):
+    # El correo viaja en el header x-user-email (como en el resto de la API):
+    # en la URL quedaba registrado en los logs de acceso. El parámetro ?email=
+    # se sigue aceptando solo por compatibilidad mientras se despliegan
+    # frontend y backend.
+    email = header_email or (email or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=400, detail="Correo requerido")
+    allowed =await asyncio.to_thread(access_service.is_email_allowed, email)
     sections = await asyncio.to_thread(access_service.get_allowed_sections, email) if allowed else []
     is_admin = await asyncio.to_thread(access_service.is_admin, email) if allowed else False
     return {"allowed": allowed, "sections": sections, "is_admin": is_admin}

@@ -14,7 +14,10 @@ import logging
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
+
+from services import db
+from services.ttl_cache import ttl_cache
 from sqlalchemy.exc import OperationalError
 from dotenv import load_dotenv
 
@@ -26,7 +29,6 @@ _attr_matcher = AttributeMatcher()
 
 _DB_URL = os.getenv("DATABASE_URL")
 _BROAD_SEARCH_THRESHOLD = int(os.getenv("BROAD_SEARCH_THRESHOLD", "1000"))
-_engine = None
 _TABLE_NAME: Optional[str] = None
 _dropdown_cache: Optional[Dict] = None
 
@@ -130,20 +132,13 @@ def _dedupe_casing(values: List[str]) -> List[str]:
 
 
 def _get_engine():
-    global _engine
-    if _engine is None and _DB_URL:
-        _engine = create_engine(_DB_URL, pool_pre_ping=True, connect_args={"connect_timeout": 10})
-    return _engine
+    # Motor único compartido (ver services/db.py).
+    return db.get_engine()
 
 
 def _reset_engine():
-    global _engine, _TABLE_NAME
-    if _engine:
-        try:
-            _engine.dispose()
-        except Exception:
-            pass
-    _engine = None
+    global _TABLE_NAME
+    db.reset_engine()
     _TABLE_NAME = None
 
 
@@ -336,6 +331,7 @@ def _build_where(attrs: dict) -> Tuple[list, dict]:
 
 
 class PriceService:
+    @ttl_cache(120)  # misma ficha → mismo precio; evita las consultas repetidas en el mismo segundo
     def estimate(self, ficha: Dict[str, Any]) -> Optional[Dict]:
         table = _resolve_table_name()
         if not table:
@@ -409,6 +405,7 @@ class PriceService:
         _dropdown_cache = self._fetch_dropdown_values()
         return _dropdown_cache
 
+    @ttl_cache(600)
     def get_filtered_dropdown_values(self, field: str, marca: Optional[str] = None, tipo_equipo: Optional[str] = None) -> List[str]:
         """Igual que get_dropdown_values(), pero acotado a un solo campo y
         filtrado por marca/tipo_equipo -- para editores de atributo que ya

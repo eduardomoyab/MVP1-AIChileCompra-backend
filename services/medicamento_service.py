@@ -36,7 +36,10 @@ import hashlib
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
+
+from services import db
+from services.ttl_cache import ttl_cache
 from sqlalchemy.exc import OperationalError
 from dotenv import load_dotenv
 
@@ -44,7 +47,6 @@ load_dotenv()
 
 _DB_URL = os.getenv("DATABASE_URL")
 _TABLE_NAME = "PrecioMedCA"
-_engine = None
 
 _DB_MAX_RETRIES = 3
 _DB_RETRY_DELAY = 2
@@ -67,20 +69,12 @@ _DEFAULT_SORT = "fecha_desc"
 
 
 def _get_engine():
-    global _engine
-    if _engine is None and _DB_URL:
-        _engine = create_engine(_DB_URL, pool_pre_ping=True, connect_args={"connect_timeout": 10})
-    return _engine
+    # Motor único compartido (ver services/db.py).
+    return db.get_engine()
 
 
 def _reset_engine():
-    global _engine
-    if _engine:
-        try:
-            _engine.dispose()
-        except Exception:
-            pass
-    _engine = None
+    db.reset_engine()
 
 
 def _norm_sql(col: str) -> str:
@@ -200,6 +194,7 @@ def _row_id(row: Dict[str, Any]) -> str:
 
 
 class MedicamentoService:
+    @ttl_cache(120)
     def estimate_price(self, filters: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Un solo rango de percentiles sobre todo lo que calza con los
         filtros actuales -- requiere principio_activo Y unidad_venta (el
@@ -262,6 +257,7 @@ class MedicamentoService:
             "currency": "CLP",
         }
 
+    @ttl_cache(600)
     def get_facet_values(
         self,
         attr: str,
@@ -329,6 +325,7 @@ class MedicamentoService:
             logging.warning(f"[Medicamentos] Error calculando faceta '{attr}': {e}")
             return []
 
+    @ttl_cache(600)
     def get_price_by_unidad(
         self,
         filters: Dict[str, Any],
@@ -391,6 +388,7 @@ class MedicamentoService:
             logging.warning(f"[Medicamentos] Error en get_price_by_unidad: {e}")
             return []
 
+    @ttl_cache(600)
     def get_companion_values(
         self,
         filters: Dict[str, Any],
