@@ -608,7 +608,7 @@ class CMService:
             "fx_rate": rate,
             "fx_date": fx_date,
             "fx_fallback": fx_fallback,
-            "fx_source": "Banco Central de Chile (dólar observado) · vía mindicador.cl",
+            "fx_source": "Banco Central de Chile (dólar observado)",
             "processor_match": match_type,
             "processor_relaxed": relaxed,
             # Con catálogo chico (~90 productos) no tiene sentido un umbral de

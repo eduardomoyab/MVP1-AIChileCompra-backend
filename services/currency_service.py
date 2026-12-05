@@ -1,19 +1,20 @@
 """
 currency_service.py
 
-Tipo de cambio USD → CLP: API oficial del Banco Central de Chile (serie del
-dólar observado, F073.TCO.PRE.Z.D) si hay BCCH_API_TOKEN, con mindicador.cl
-(API pública, sin key) como respaldo -- o como única fuente si no hay
-BCCH_API_TOKEN configurado (gratuito, se obtiene registrándose en
-si3.bcentral.cl -- ver _fetch_bcch).
+Tipo de cambio USD → CLP desde la API oficial del Banco Central de Chile
+(serie del dólar observado, F073.TCO.PRE.Z.D). Requiere BCCH_API_TOKEN
+(gratuito, se obtiene registrándose en si3.bcentral.cl -- ver _fetch_bcch).
+Antes se usaba mindicador.cl, pero se caía seguido (timeouts de 20 s en
+producción y en local) y solo replicaba este mismo dato; se eliminó.
 
 Los precios de Convenio Marco (PrecioCM) vienen en USD; se usa este valor
 para mostrarlos en CLP, consistente con PrecioCA.
 
 Cacheado en memoria y renovado por un hilo de fondo (ver _refresher_loop):
-ningún request de usuario espera a las APIs externas. Si ambas fuentes fallan, se reutiliza el último valor conocido
-(aunque haya vencido el TTL); si nunca hubo un valor exitoso, se usa un
-fallback estático, dejando constancia en el log de que es una estimación.
+ningún request de usuario espera a la API externa. Si falla, se reutiliza el
+último valor conocido (aunque haya vencido el TTL); si nunca hubo un valor
+exitoso, se usa un fallback estático, dejando constancia en el log de que es
+una estimación.
 """
 
 import os
@@ -26,22 +27,16 @@ import urllib.request
 from datetime import date, timedelta
 from typing import Optional, Tuple
 
-_URL = "https://mindicador.cl/api/dolar"
 _TTL_SECONDS = int(os.getenv("FX_CACHE_TTL_SECONDS", str(6 * 3600)))
 _TIMEOUT = 8
 
-# Si un intento falla (ej. el EOF/SSL real que se ve en los logs --
-# mindicador.cl cerrando la conexión a mitad del handshake, típico de un
-# corte transitorio), no reintentar la API en CADA llamada -- estimate()
-# de precio llama esto por cada ficha calculada, y sin este freno cada una
-# pagaba el timeout completo (hasta 8s) y repetía el mismo warning.
+# Si un intento falla, no reintentar en cada llamada: el hilo de fondo
+# reintenta cada _FAIL_RETRY_SECONDS.
 _FAIL_RETRY_SECONDS = int(os.getenv("FX_RETRY_AFTER_FAIL_SECONDS", str(5 * 60)))
 
-# Fallback usado solo si NINGUNA fuente (mindicador.cl ni Banco Central)
-# respondió exitosamente.
+# Fallback usado solo si el Banco Central nunca respondió desde el arranque.
 _FALLBACK_RATE = float(os.getenv("FX_FALLBACK_USD_CLP", "950"))
 
-# ── Respaldo: Banco Central de Chile ────────────────────────────────────
 _BCCH_URL = "https://si3.bcentral.cl/SieteRestWS/SieteRestWS.ashx"
 _BCCH_SERIES = "F073.TCO.PRE.Z.D"  # dólar observado, serie diaria oficial
 _BCCH_TOKEN = os.getenv("BCCH_API_TOKEN", "").strip()
@@ -51,35 +46,10 @@ _cache_ts: float = 0.0
 _last_attempt_ts: float = 0.0
 
 
-def _fetch_mindicador(timeout: float = _TIMEOUT, attempts: int = 2) -> Optional[Tuple[float, str]]:
-    # Un reintento único y silencioso antes de darse por vencido -- el error
-    # real observado (SSL EOF a mitad de handshake) suele ser un corte de
-    # conexión transitorio, no un bloqueo permanente, y resolverse solo en
-    # el segundo intento es mucho más común que una falla real de la API.
-    for attempt in range(attempts):
-        try:
-            req = urllib.request.Request(_URL, headers={"User-Agent": "AsistenteCompraAgil/1.0"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            serie = data.get("serie") or []
-            if not serie:
-                return None
-            valor = float(serie[0]["valor"])
-            fecha = str(serie[0].get("fecha", ""))[:10]
-            return valor, fecha
-        except Exception as e:
-            if attempt < attempts - 1:
-                continue
-            logging.warning(f"[currency] Error consultando mindicador.cl: {e}")
-            return None
-
-
 def _fetch_bcch(timeout: float = _TIMEOUT) -> Optional[Tuple[float, str]]:
-    """Respaldo oficial si mindicador.cl no responde. Requiere BCCH_API_TOKEN
-    (token gratuito -- registrarse en si3.bcentral.cl, sección "Acceso API",
-    para conseguirlo). Sin el token configurado, se omite en silencio: no es
-    una falla, mindicador.cl sigue siendo la fuente primaria y este respaldo
-    es opcional.
+    """Dólar observado oficial. Requiere BCCH_API_TOKEN (token gratuito --
+    registrarse en si3.bcentral.cl, sección "Acceso API"). Sin token devuelve
+    None (y warmup() deja un error en el log al arrancar).
 
     Pide los últimos 10 días de la serie (no solo "hoy") porque el dólar
     observado es un dato de día hábil -- en fin de semana/feriado no hay
@@ -124,26 +94,12 @@ def _fetch_bcch(timeout: float = _TIMEOUT) -> Optional[Tuple[float, str]]:
             return valor, f"{y}-{m}-{d}"
         return None
     except Exception as e:
-        logging.warning(f"[currency] Error consultando Banco Central (respaldo): {e}")
+        logging.warning(f"[currency] Error consultando Banco Central: {e}")
         return None
 
 
 def _fetch() -> Optional[Tuple[float, str]]:
-    """Banco Central primero si hay BCCH_API_TOKEN (fuente oficial del dólar
-    observado, y responde en ~0,1 s); mindicador.cl como respaldo (replica
-    ese mismo dato, pero en la práctica se cae seguido: timeouts de 20 s
-    observados en producción y en local). Sin token, solo mindicador.cl,
-    igual que antes. Si ninguna responde, None -- get_usd_clp() sigue con el
-    último valor conocido."""
-    result = _fetch_bcch()
-    if result is not None:
-        return result
-    result = _fetch_mindicador()
-    if result is not None:
-        if _BCCH_TOKEN:
-            logging.info("[currency] Banco Central no disponible -- usando respaldo mindicador.cl")
-        return result
-    return None
+    return _fetch_bcch()
 
 
 # Valor más viejo que esto deja una alerta en el log (fin de semana largo o
@@ -177,7 +133,7 @@ def _refresh() -> bool:
 def _refresher_loop() -> None:
     """Hilo de fondo: renueva el valor cuando vence el TTL y, si la fuente
     falla, reintenta cada _FAIL_RETRY_SECONDS sin rendirse nunca. Así ningún
-    request de usuario espera a mindicador.cl (antes, al vencer el TTL, el
+    request de usuario espera a la API externa (antes, al vencer el TTL, el
     request que caía ahí esperaba hasta 2 x 8 s: el "precio de 16 s")."""
     global _last_stale_warn_ts
     while True:
@@ -228,4 +184,7 @@ def get_usd_clp() -> Tuple[float, str, bool]:
 
 
 def warmup() -> None:
+    if not _BCCH_TOKEN:
+        logging.error("[currency] Falta BCCH_API_TOKEN: no hay fuente del dólar; se usará el fallback "
+                      f"estático {_FALLBACK_RATE} CLP/USD para Convenio Marco")
     _start_refresher()
